@@ -1,0 +1,5 @@
+[ksipphone]
+source = "github"
+github = "gongsearch/ksipphone"
+use_latest_release = true
+prefix = "v"
