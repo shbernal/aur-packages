@@ -65,9 +65,31 @@ jobs:
           sudo fallocate -l 16G /mnt/ci-swap && sudo chmod 600 /mnt/ci-swap
           sudo mkswap /mnt/ci-swap >/dev/null && sudo swapon /mnt/ci-swap
           df -h / /mnt && free -h
+      # Built packages of AUR-only dependencies, which check-package reuses while
+      # their AUR commit is unchanged. Saved under a new key only when the set changed.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/aur-cache
+          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
+          restore-keys: aur-deps-${{ matrix.package }}-
       - env:
           PACKAGE: ${{ matrix.package }}
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base-devel scripts/check-package "$PACKAGE"
+        run: |
+          mkdir -p "$RUNNER_TEMP/aur-cache"
+          ls "$RUNNER_TEMP/aur-cache" > "$RUNNER_TEMP/aur-cache-before"
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/aur-cache:/aur-cache" -w /repo \
+            archlinux:base-devel scripts/check-package "$PACKAGE"
+      - id: aur-cache
+        if: always()
+        run: |
+          if ! ls "$RUNNER_TEMP/aur-cache" | cmp -s - "$RUNNER_TEMP/aur-cache-before"; then
+            echo changed=true >> "$GITHUB_OUTPUT"
+          fi
+      - if: always() && steps.aur-cache.outputs.changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/aur-cache
+          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
 
   # The single required status check: matrix job names change with the packages.
   ci-ok:
