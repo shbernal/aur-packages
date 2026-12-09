@@ -132,6 +132,7 @@ build_aur_dep() {
   (cd "$dir" && sudo -u builder makepkg --printsrcinfo) > "/tmp/aur-$base.srcinfo"
   for dep_dep in $(aur_deps "/tmp/aur-$base.srcinfo"); do build_aur_dep "$dep_dep"; done
   (cd "$dir" && sudo -u builder makepkg --syncdeps --install --asdeps --noconfirm --nocheck --skippgpcheck)
+  rm -rf "$dir"
 }
 
 mapfile -t aur < <(aur_deps /tmp/srcinfo)

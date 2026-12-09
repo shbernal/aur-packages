@@ -56,6 +56,15 @@ jobs:
         package: ${{ fromJSON(needs.changed.outputs.packages) }}
     steps:
       - uses: actions/checkout@v7
+      # Building rexon after its AUR dependencies outgrew the runner's default ~14 GB
+      # of free disk and 4 GB of swap. Drop toolchains no check uses, and add swap on
+      # the runner's spare /mnt disk.
+      - name: Make room for large builds
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 16G /mnt/ci-swap && sudo chmod 600 /mnt/ci-swap
+          sudo mkswap /mnt/ci-swap >/dev/null && sudo swapon /mnt/ci-swap
+          df -h / /mnt && free -h
       - env:
           PACKAGE: ${{ matrix.package }}
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base-devel scripts/check-package "$PACKAGE"
