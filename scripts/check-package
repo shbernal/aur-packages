@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 src=$root/packages/$pkg
 [[ -f $src/PKGBUILD ]] || { echo "no PKGBUILD in $src" >&2; exit 1; }
 
-pacman -Syu --noconfirm --needed git namcap >/dev/null
+pacman -Syu --noconfirm --needed git jq namcap >/dev/null
 
 id builder &>/dev/null || useradd -m builder
 echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
@@ -111,6 +111,35 @@ for arch in "${arches[@]}"; do
   as_builder makepkg --config "$conf" --verifysource
   echo "::endgroup::"
 done
+
+# makepkg --syncdeps installs only from the official repos, so a dependency found
+# only on the AUR is built from its AUR repo first, along with its own AUR
+# dependencies. We don't publish these, so their signatures are not checked.
+aur_deps() {
+  sed -nE 's/^\t(check|make)?depends(_x86_64)? = ([^<>=]+).*/\3/p' "$1" | sort -u |
+    while read -r dep; do pacman -Sp --noconfirm "$dep" &>/dev/null || echo "$dep"; done
+}
+
+declare -A aur_seen=()
+build_aur_dep() {
+  local dep=$1 base dir dep_dep
+  [[ -z ${aur_seen[$dep]:-} ]] || return 0
+  aur_seen[$dep]=1
+  base=$(curl -fsS "https://aur.archlinux.org/rpc/v5/info?arg[]=$dep" | jq -r '.results[0].PackageBase // empty')
+  [[ -n $base ]] || { fail "dependency $dep is in neither the official repos nor the AUR"; return 0; }
+  dir=/home/builder/aur/$base
+  [[ -d $dir ]] || sudo -u builder git clone -q "https://aur.archlinux.org/$base.git" "$dir"
+  (cd "$dir" && sudo -u builder makepkg --printsrcinfo) > "/tmp/aur-$base.srcinfo"
+  for dep_dep in $(aur_deps "/tmp/aur-$base.srcinfo"); do build_aur_dep "$dep_dep"; done
+  (cd "$dir" && sudo -u builder makepkg --syncdeps --install --asdeps --noconfirm --nocheck --skippgpcheck)
+}
+
+mapfile -t aur < <(aur_deps /tmp/srcinfo)
+if (( ${#aur[@]} )); then
+  echo "::group::AUR dependencies: ${aur[*]}"
+  for dep in "${aur[@]}"; do build_aur_dep "$dep"; done
+  echo "::endgroup::"
+fi
 
 echo "::group::makepkg"
 as_builder makepkg --syncdeps --noconfirm --cleanbuild

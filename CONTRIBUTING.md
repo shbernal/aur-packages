@@ -28,7 +28,7 @@ Before you open the pull request:
 5. Pin every source to a release or commit. A URL that follows a branch (`raw/main/...`) or the latest release changes under its checksum.
 
    The exception is a nightly package, `<name>-nightly-bin`, which ships an upstream build that gets rebuilt in place under a fixed URL. Its sources use `SKIP` and must be signed, with the keys in `validpgpkeys`. The local source names carry `pkgver`, so a cached download from an older build isn't reused. It also needs an executable `scripts/bump-<pkgname>` that sets `pkgver` to the latest build and does nothing when the package is already on it. The Nightly workflow runs that script every day, auto-merges the pull request once CI passes and publishes it without approval.
-6. Run the same check CI runs. It checks the conventions above, builds the package in a clean container and runs namcap on the PKGBUILD and the built package:
+6. Run the same check CI runs. It checks the conventions above, builds the package in a clean container and runs namcap on the PKGBUILD and the built package. Dependencies that are only on the AUR get built from the AUR first:
 
    ```bash
    docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base-devel scripts/check-package <pkgname>
