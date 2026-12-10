@@ -41,7 +41,9 @@ optdepends=(
 conflicts=(rexon-git)
 # cxx-qt builds its C++ with makepkg's CFLAGS; with LTO the static libraries
 # hold only GIMPLE and rustc cannot link them. Rust LTO is set in Cargo.toml.
-options=('!lto')
+# With makepkg's debug info on top of that LTO, one generated protobuf file needs
+# more memory to compile than a 16 GB machine has.
+options=('!lto' '!debug')
 install=rexon.install
 
 # Pinned next to the vendored QML: data/qt_wallpaper_engine/qml_ui/waywallen/ui/QML_MATERIAL_PIN
