@@ -3,7 +3,7 @@
 `aur-packages`: the PKGBUILDs of shbernal's AUR packages, one directory per package under `packages/`. This repo is the source of truth; the AUR repos are deploy targets written only by `publish.yml`.
 
 - Key commands
-  - `docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base-devel scripts/check-package <pkg>`: what CI runs per package
+  - `docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base-devel scripts/check-package <pkg>`: what CI runs per package. Don't run it locally: push and let CI build.
   - `scripts/publish-package --dry-run <pkg>`: diff between this repo and the AUR
   - `docker run --rm -e HOST_UID="$(id -u)" -e GITHUB_TOKEN -v "$PWD:/repo" -w /repo archlinux:base-devel scripts/bump-packages`: bump everything to upstream
 
