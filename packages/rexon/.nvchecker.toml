@@ -1,0 +1,5 @@
+[rexon]
+source = "github"
+github = "wehrwolfmann/rexon"
+use_latest_release = true
+prefix = "v"

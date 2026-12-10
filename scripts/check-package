@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 src=$root/packages/$pkg
 [[ -f $src/PKGBUILD ]] || { echo "no PKGBUILD in $src" >&2; exit 1; }
 
-pacman -Syu --noconfirm --needed git namcap >/dev/null
+pacman -Syu --noconfirm --needed git jq namcap >/dev/null
 
 id builder &>/dev/null || useradd -m builder
 echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
@@ -111,6 +111,58 @@ for arch in "${arches[@]}"; do
   as_builder makepkg --config "$conf" --verifysource
   echo "::endgroup::"
 done
+
+# makepkg --syncdeps installs only from the official repos, so a dependency found
+# only on the AUR is built from its AUR repo first, along with its own AUR
+# dependencies. We don't publish these, so their signatures are not checked.
+# When /aur-cache is mounted (CI mounts the Actions cache there), their Built
+# packages are kept in it per AUR commit and reused while the commit is the same.
+aur_cache=/aur-cache
+
+aur_deps() {
+  sed -nE 's/^\t(check|make)?depends(_x86_64)? = ([^<>=]+).*/\3/p' "$1" | sort -u |
+    while read -r dep; do pacman -Sp --noconfirm "$dep" &>/dev/null || echo "$dep"; done
+}
+
+declare -A aur_seen=() aur_used=()
+build_aur_dep() {
+  local dep=$1 base dir commit cached dep_dep f
+  [[ -z ${aur_seen[$dep]:-} ]] || return 0
+  aur_seen[$dep]=1
+  base=$(curl -fsS "https://aur.archlinux.org/rpc/v5/info?arg[]=$dep" | jq -r '.results[0].PackageBase // empty')
+  [[ -n $base ]] || { fail "dependency $dep is in neither the official repos nor the AUR"; return 0; }
+  [[ -z ${aur_seen[base:$base]:-} ]] || return 0
+  aur_seen[base:$base]=1
+  dir=/home/builder/aur/$base
+  sudo -u builder git clone -q "https://aur.archlinux.org/$base.git" "$dir"
+  (cd "$dir" && sudo -u builder makepkg --printsrcinfo) > "/tmp/aur-$base.srcinfo"
+  for dep_dep in $(aur_deps "/tmp/aur-$base.srcinfo"); do build_aur_dep "$dep_dep"; done
+  commit=$(sudo -u builder git -C "$dir" rev-parse HEAD)
+  cached=$aur_cache/$base-$commit
+  if [[ -d $cached ]]; then
+    echo "$base: installing the Built packages cached for AUR commit ${commit:0:12}"
+    pacman -U --noconfirm --needed --asdeps "$cached"/*.pkg.tar.zst
+  else
+    (cd "$dir" && sudo -u builder makepkg --syncdeps --install --asdeps --noconfirm --nocheck --skippgpcheck)
+    if [[ -d $aur_cache ]]; then
+      mkdir "$cached"
+      for f in "$dir"/*.pkg.tar.zst; do [[ $f == *-debug-* ]] || cp "$f" "$cached/"; done
+    fi
+  fi
+  aur_used[$cached]=1
+  rm -rf "$dir"
+}
+
+mapfile -t aur < <(aur_deps /tmp/srcinfo)
+if (( ${#aur[@]} )); then
+  echo "::group::AUR dependencies: ${aur[*]}"
+  for dep in "${aur[@]}"; do build_aur_dep "$dep"; done
+  # Drop what this package no longer uses, such as a dependency's older commits.
+  for cached in "$aur_cache"/*/; do
+    if [[ -d $cached && -z ${aur_used[${cached%/}]:-} ]]; then rm -rf "$cached"; fi
+  done
+  echo "::endgroup::"
+fi
 
 echo "::group::makepkg"
 as_builder makepkg --syncdeps --noconfirm --cleanbuild
