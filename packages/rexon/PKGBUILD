@@ -38,7 +38,7 @@ optdepends=(
   'kwin: KDE window decoration preview'
   'plasma-wallpaper-waywallen: live wallpapers on Plasma (Rexon installs it on KDE)'
   'waywallen-display: Wallpaper Engine scenes on X11 desktops without Plasma'
-  'xorg-server-xvfb: previews of Conky widgets'
+  'xorg-server-xvfb: previews of Conky widgets and Plymouth themes'
   'qt6ct: make other Qt apps follow the chosen style outside Plasma'
 )
 conflicts=(rexon-git)
