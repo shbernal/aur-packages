@@ -27,11 +27,11 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: commit-check/commit-check-action@v2
+      - uses: commit-check/commit-check-action@8146fbed48ff5bc6ee925cfd1983469913e69018 # v2.28.1
         with:
           message: true
           branch: false
@@ -39,7 +39,7 @@ jobs:
   tooling:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check workflows and scripts
         shell: bash
         run: |
@@ -60,7 +60,7 @@ jobs:
     outputs:
       packages: ${{ steps.list.outputs.packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # A pull request checks out its merge commit, whose first parent is the current
@@ -85,7 +85,7 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.changed.outputs.packages) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -93,7 +93,7 @@ jobs:
         run: echo "bucket=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       # Built packages of AUR-only dependencies, which check-package reuses while
       # their AUR commit is unchanged. Saved under a new key only when the set changed.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/aur-cache
           key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
@@ -113,7 +113,7 @@ jobs:
             echo changed=true >> "$GITHUB_OUTPUT"
           fi
       - if: steps.aur-cache.outputs.changed == 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/aur-cache
           key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
@@ -129,7 +129,7 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: scripts/check-issues
