@@ -27,6 +27,25 @@ jobs:
           message: true
           branch: false
 
+  tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check workflows and scripts
+        shell: bash
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
+          grep -IlE '^#!.*bash$' scripts/* tests/*.sh | xargs shellcheck
+          scripts/check-conventions
+      - name: Regression tests
+        run: |
+          for test in tests/*.sh; do
+            echo "::group::$test"
+            bash "$test"
+            echo "::endgroup::"
+          done
+
   changed:
     runs-on: ubuntu-latest
     outputs:
@@ -42,7 +61,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
         run: |
-          packages=$(scripts/changed-packages "$BASE" HEAD | jq -Rnc '[inputs]')
+          packages=$(scripts/ci-packages "$BASE")
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "Packages: $packages"
 
@@ -85,11 +104,13 @@ jobs:
   # The single required status check: matrix job names change with the packages.
   ci-ok:
     if: always()
-    needs: [commit-check, changed, build]
+    needs: [commit-check, tooling, changed, build]
     runs-on: ubuntu-latest
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          ! jq -e 'any(. == "failure" or . == "cancelled")' <<<"$RESULTS"
+          jq -e 'all(. == "success" or . == "skipped")' <<<"$RESULTS"
+          [[ "${{ needs.changed.result }}" == success && "${{ needs.tooling.result }}" == success ]]
+          [[ "${{ needs.build.result }}" == success || '${{ needs.changed.outputs.packages == '[]' }}' == true ]]

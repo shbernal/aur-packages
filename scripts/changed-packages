@@ -11,10 +11,12 @@ head=${2:-HEAD}
 if [[ -z $base || $base =~ ^0+$ ]]; then
   dirs=$(cd packages && printf "%s\n" */)
 else
-  dirs=$(git diff --name-only "$base" "$head" -- packages | cut -d/ -f2 -s)
+  paths=(packages)
+  if [[ ${3:-} == publish ]]; then paths+=(":!packages/*/.nvchecker.toml"); fi
+  dirs=$(git diff --no-renames --name-only "$base" "$head" -- "${paths[@]}" | cut -d/ -f2 -s)
 fi
 
-for d in $dirs; do
+while IFS= read -r d; do
   d=${d%/}
   if [[ -f packages/$d/PKGBUILD ]]; then echo "$d"; fi
-done | sort -u
+done <<<"$dirs" | sort -u
