@@ -38,6 +38,8 @@ if [[ ${1:-} == --preview ]] && (( ${#targets[@]} )); then
   trap 'rm -rf "$tmp"' EXIT
   # A first Publish may have no public repo. Always retry uncertain comparisons
   # over SSH in the appropriate environment.
+  # The worker shell expands its own positional arguments.
+  # shellcheck disable=SC2016
   printf '%s\0' "${targets[@]}" | xargs -0 -P4 -n1 sh -c '
     scripts/publish-package --preview "$1" > "$0/$1" || rm -f "$0/$1"
   ' "$tmp"
