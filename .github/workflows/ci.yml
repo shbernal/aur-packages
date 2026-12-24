@@ -4,14 +4,23 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '21 2 * * 0'
+    - cron: '13 9 1 * *'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Packages to Check
+        type: choice
+        options: [all, vcs]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   commit-check:
@@ -60,8 +69,9 @@ jobs:
       - id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
+          SCOPE: ${{ inputs.scope || (github.event.schedule == '21 2 * * 0' && 'vcs') || 'changed' }}
         run: |
-          packages=$(scripts/ci-packages "$BASE")
+          packages=$(scripts/ci-packages "$BASE" "$SCOPE")
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "Packages: $packages"
 
@@ -71,6 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         package: ${{ fromJSON(needs.changed.outputs.packages) }}
     steps:
@@ -106,6 +117,25 @@ jobs:
         with:
           path: ${{ runner.temp }}/aur-cache
           key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
+
+  scheduled-issues:
+    needs: [changed, build]
+    if: >-
+      !cancelled() && github.event_name == 'schedule' &&
+      needs.changed.result == 'success' && needs.changed.outputs.packages != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/check-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ needs.changed.outputs.packages }}
 
   # The single required status check: matrix job names change with the packages.
   ci-ok:

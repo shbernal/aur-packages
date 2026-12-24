@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Only scheduled runs on main manage issues. Build jobs have no issue permissions.
+set -euo pipefail
+
+jobs=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" |
+  jq -rs '[.[].jobs[] | select(.name | startswith("build (")) |
+    {key: .name[7:-1], value: .conclusion}] | from_entries')
+issues=$(gh api --paginate 'repos/{owner}/{repo}/issues?state=open&per_page=100' |
+  jq -rs '[.[][] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith("<!-- scheduled-check:")))]')
+run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+failed=0
+for pkg in $(jq -r '.[]' <<<"$PACKAGES"); do
+  marker="<!-- scheduled-check:$pkg -->"
+  number=$(jq -r --arg marker "$marker" '.[] | select(.body | startswith($marker)) | .number' <<<"$issues")
+  result=$(jq -r --arg pkg "$pkg" '.[$pkg]' <<<"$jobs")
+  case $result in
+    success)
+      if [[ -n $number ]]; then
+        gh issue close "$number" --comment "The scheduled Check passed in $run" || failed=1
+      fi ;;
+    failure|timed_out)
+      body="$marker"$'\n'"The scheduled Check for \`$pkg\` failed. [View the latest run]($run)."
+      if [[ -n $number ]]; then
+        gh api --method PATCH "repos/{owner}/{repo}/issues/$number" -f body="$body" --silent || failed=1
+      else
+        gh issue create --title "Scheduled Check failed for $pkg" --body "$body" || failed=1
+      fi ;;
+    *) echo "::warning::No conclusive Check result for $pkg ($result)"; failed=1 ;;
+  esac
+done
+exit "$failed"
