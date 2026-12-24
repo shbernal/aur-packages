@@ -8,7 +8,7 @@ pkgdesc='Control your desktop by voice or text'
 arch=('x86_64')
 url='https://github.com/saadkamal/opensky'
 license=('MIT')
-depends=('electron')
+depends=('electron' 'python')
 makedepends=('asar' 'npm')
 optdepends=(
   'grim: screen capture on Hyprland, niri and Sway'
