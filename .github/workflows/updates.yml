@@ -23,6 +23,7 @@ jobs:
           token: ${{ secrets.UPDATES_TOKEN }}
 
       - name: Bump packages to their latest upstream release
+        id: bump
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -30,6 +31,7 @@ jobs:
             -v "$PWD:/repo" -w /repo archlinux:base-devel scripts/bump-packages
 
       - name: Open a pull request per upstream release
+        if: "!cancelled() && steps.bump.outcome != 'skipped'"
         env:
           GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
         run: |
