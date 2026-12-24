@@ -70,9 +70,23 @@ elif [[ $pkg == *-nightly-bin ]]; then
   [[ -x $root/scripts/bump-$pkg ]] || fail "-nightly-bin package without an executable scripts/bump-$pkg for the Nightly workflow"
   [[ ! -e $src/.nvchecker.toml ]] || fail "-nightly-bin package with an .nvchecker.toml; the Nightly workflow bumps it"
 else
-  grep -qxF "[$pkg]" "$src/.nvchecker.toml" 2>/dev/null ||
-    fail "versioned package without an .nvchecker.toml holding a [$pkg] section"
+  [[ -f $src/.nvchecker.toml ]] || fail "Versioned package without an .nvchecker.toml"
 fi
+
+# Compare the published files against the same base used to select the CI matrix.
+previous=()
+if [[ -n ${BASE:-} && ! $BASE =~ ^0+$ ]]; then
+  repo_git() { git -C "$root" -c safe.directory="$root" "$@"; }
+  changed=$(repo_git diff --name-only "$BASE" HEAD -- "packages/$pkg" ":!packages/$pkg/.nvchecker.toml")
+  existing=$(repo_git ls-tree "$BASE" -- "packages/$pkg/PKGBUILD")
+  if [[ -n $changed && -n $existing ]]; then
+    old=$(sudo -u builder mktemp -d)
+    repo_git archive "$BASE:packages/$pkg" | sudo -u builder bsdtar -xf - -C "$old"
+    (cd "$old" && sudo -u builder makepkg --printsrcinfo) > /tmp/previous.srcinfo
+    previous=(/tmp/previous.srcinfo)
+  fi
+fi
+"$root/scripts/check-conventions" "$pkg" /tmp/srcinfo "${previous[@]}" || fail "conventions check failed"
 
 mapfile -t header < <(sed -n '/^#/!q;p' "$src/PKGBUILD")
 [[ ${header[0]:-} == '# Maintainer: shbernal <shbernal.01@gmail.com>' ]] ||
