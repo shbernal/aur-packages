@@ -17,7 +17,7 @@ echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
 
 work=/home/builder/$pkg
 rm -rf "$work"
-cp -r "$src" "$work"
+cp -R "$src" "$work"
 chown -R builder: "$work"
 
 exclude=$(awk -v p="$pkg" '$1 == p { print $2 }' "$root/.github/namcap-exclude")
@@ -77,7 +77,7 @@ fi
 mapfile -t header < <(sed -n '/^#/!q;p' "$src/PKGBUILD")
 [[ ${header[0]:-} == '# Maintainer: shbernal <shbernal.01@gmail.com>' ]] ||
   fail "PKGBUILD must start with the Maintainer line from CONTRIBUTING.md"
-printf '%s\n' "${header[@]}" | grep -qxF '# Issues and fixes: https://github.com/shbernal/aur-packages' ||
+grep -qxF '# Issues and fixes: https://github.com/shbernal/aur-packages' <<<"$(printf '%s\n' "${header[@]}")" ||
   fail "PKGBUILD header lacks the 'Issues and fixes' line from CONTRIBUTING.md"
 
 # A checksum pinned to a URL whose content moves breaks on the next upstream push.
@@ -141,8 +141,12 @@ build_aur_dep() {
   cached=$aur_cache/$base-$commit
   if [[ -d $cached ]]; then
     echo "$base: installing the Built packages cached for AUR commit ${commit:0:12}"
-    pacman -U --noconfirm --needed --asdeps "$cached"/*.pkg.tar.zst
-  else
+    if ! pacman -U --noconfirm --needed --asdeps "$cached"/*.pkg.tar.zst; then
+      echo "::warning::$base: cached installation failed, rebuilding from the AUR repo"
+      rm -rf "$cached"
+    fi
+  fi
+  if [[ ! -d $cached ]]; then
     (cd "$dir" && sudo -u builder makepkg --syncdeps --install --asdeps --noconfirm --nocheck --skippgpcheck)
     if [[ -d $aur_cache ]]; then
       mkdir "$cached"
