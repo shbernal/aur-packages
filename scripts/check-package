@@ -10,14 +10,20 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 src=$root/packages/$pkg
 [[ -f $src/PKGBUILD ]] || { echo "no PKGBUILD in $src" >&2; exit 1; }
 
-pacman -Syu --noconfirm --needed git jq namcap >/dev/null
+tools=(git jq namcap)
+offline=false
+if grep -qxF -- "$pkg" "$root/.github/offline-builds"; then
+  offline=true
+  tools+=(python-libseccomp)
+fi
+pacman -Syu --noconfirm --needed "${tools[@]}" >/dev/null
 
 id builder &>/dev/null || useradd -m builder
 echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
 
 work=/home/builder/$pkg
 rm -rf "$work"
-cp -r "$src" "$work"
+cp -R "$src" "$work"
 chown -R builder: "$work"
 
 exclude=$(awk -v p="$pkg" '$1 == p { print $2 }' "$root/.github/namcap-exclude")
@@ -70,14 +76,28 @@ elif [[ $pkg == *-nightly-bin ]]; then
   [[ -x $root/scripts/bump-$pkg ]] || fail "-nightly-bin package without an executable scripts/bump-$pkg for the Nightly workflow"
   [[ ! -e $src/.nvchecker.toml ]] || fail "-nightly-bin package with an .nvchecker.toml; the Nightly workflow bumps it"
 else
-  grep -qxF "[$pkg]" "$src/.nvchecker.toml" 2>/dev/null ||
-    fail "versioned package without an .nvchecker.toml holding a [$pkg] section"
+  [[ -f $src/.nvchecker.toml ]] || fail "Versioned package without an .nvchecker.toml"
 fi
+
+# Compare the published files against the same base used to select the CI matrix.
+previous=()
+if [[ -n ${BASE:-} && ! $BASE =~ ^0+$ ]]; then
+  repo_git() { git -C "$root" -c safe.directory="$root" "$@"; }
+  changed=$(repo_git diff --name-only "$BASE" HEAD -- "packages/$pkg" ":!packages/$pkg/.nvchecker.toml")
+  existing=$(repo_git ls-tree "$BASE" -- "packages/$pkg/PKGBUILD")
+  if [[ -n $changed && -n $existing ]]; then
+    old=$(sudo -u builder mktemp -d)
+    repo_git archive "$BASE:packages/$pkg" | sudo -u builder bsdtar -xf - -C "$old"
+    (cd "$old" && sudo -u builder makepkg --printsrcinfo) > /tmp/previous.srcinfo
+    previous=(/tmp/previous.srcinfo)
+  fi
+fi
+"$root/scripts/check-conventions" "$pkg" /tmp/srcinfo "${previous[@]}" || fail "conventions check failed"
 
 mapfile -t header < <(sed -n '/^#/!q;p' "$src/PKGBUILD")
 [[ ${header[0]:-} == '# Maintainer: shbernal <shbernal.01@gmail.com>' ]] ||
   fail "PKGBUILD must start with the Maintainer line from CONTRIBUTING.md"
-printf '%s\n' "${header[@]}" | grep -qxF '# Issues and fixes: https://github.com/shbernal/aur-packages' ||
+grep -qxF '# Issues and fixes: https://github.com/shbernal/aur-packages' <<<"$(printf '%s\n' "${header[@]}")" ||
   fail "PKGBUILD header lacks the 'Issues and fixes' line from CONTRIBUTING.md"
 
 # A checksum pinned to a URL whose content moves breaks on the next upstream push.
@@ -141,8 +161,12 @@ build_aur_dep() {
   cached=$aur_cache/$base-$commit
   if [[ -d $cached ]]; then
     echo "$base: installing the Built packages cached for AUR commit ${commit:0:12}"
-    pacman -U --noconfirm --needed --asdeps "$cached"/*.pkg.tar.zst
-  else
+    if ! pacman -U --noconfirm --needed --asdeps "$cached"/*.pkg.tar.zst; then
+      echo "::warning::$base: cached installation failed, rebuilding from the AUR repo"
+      rm -rf "$cached"
+    fi
+  fi
+  if [[ ! -d $cached ]]; then
     (cd "$dir" && sudo -u builder makepkg --syncdeps --install --asdeps --noconfirm --nocheck --skippgpcheck)
     if [[ -d $aur_cache ]]; then
       mkdir "$cached"
@@ -165,7 +189,12 @@ if (( ${#aur[@]} )); then
 fi
 
 echo "::group::makepkg"
-as_builder makepkg --syncdeps --noconfirm --cleanbuild
+if $offline; then
+  as_builder makepkg --syncdeps --noconfirm --cleanbuild --nobuild
+  as_builder "$root/scripts/check-offline" makepkg --noextract --noconfirm
+else
+  as_builder makepkg --syncdeps --noconfirm --cleanbuild
+fi
 echo "::endgroup::"
 
 # Debug packages are skipped: their build-id symlinks point into the main

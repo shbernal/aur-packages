@@ -25,17 +25,17 @@ fi
 # bump happens here.
 allowed=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' .github/nvchecker-cmd)
 
-cd packages
-packages=() cmd_packages=()
-for f in */.nvchecker.toml; do
+root=$PWD
+declare -A groups=()
+for f in packages/*/.nvchecker.toml; do
   pkg=${f%/*}
-  if grep -qxF "$pkg" <<<"$allowed"; then cmd_packages+=("$pkg"); else packages+=("$pkg"); fi
+  pkg=${pkg#packages/}
+  upstream=$(sed -n 's/^github = "\(.*\)"/\1/p' "$f")
+  groups[${upstream:-$pkg}]+="$pkg "
 done
 
-sudo -u builder env TERM=xterm SRCDEST=/tmp BUILDDIR=/tmp \
-  pkgctl version upgrade --verbose "${packages[@]}"
-
-for pkg in "${cmd_packages[@]}"; do
+bump_cmd() {
+  local pkg=$1 current latest out
   current=$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")
   out=$(cd "$pkg" && sudo -u builder nvchecker --file .nvchecker.toml --logger json 2>&1) || true
   latest=$(jq -rR --arg pkg "$pkg" 'fromjson? | select(.name == $pkg and .event == "updated") | .version' <<<"$out" 2>/dev/null) || true
@@ -45,9 +45,49 @@ for pkg in "${cmd_packages[@]}"; do
   fi
   if (( $(vercmp "$latest" "$current") <= 0 )); then
     echo "$pkg: current version $current is latest"
-    continue
+    return 0
   fi
   sed -i -e "s/^pkgver=.*/pkgver=$latest/" -e 's/^pkgrel=.*/pkgrel=1/' "$pkg/PKGBUILD"
   (cd "$pkg" && sudo -u builder env SRCDEST=/tmp BUILDDIR=/tmp updpkgsums)
   echo "$pkg: upgraded from version $current to $latest"
+}
+
+# Keep partially rewritten PKGBUILDs out of the checkout even when pkgctl
+# fails halfway through an Upstream or updpkgsums fails after changing pkgver.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+chown builder "$work"
+cd "$work"
+failed=()
+for upstream in "${!groups[@]}"; do
+  read -ra pkgs <<<"${groups[$upstream]}"
+  for pkg in "${pkgs[@]}"; do
+    cp -R "$root/packages/$pkg" .
+    chown -R builder "$pkg"
+  done
+
+  set +e
+  (
+    set -e
+    if grep -qxF "${pkgs[0]}" <<<"$allowed"; then
+      bump_cmd "${pkgs[0]}"
+    else
+      sudo -u builder env TERM=xterm SRCDEST=/tmp BUILDDIR=/tmp \
+        pkgctl version upgrade --verbose "${pkgs[@]}"
+    fi
+  )
+  status=$?
+  set -e
+  if (( status )); then
+    echo "::error::Failed to bump $upstream"
+    failed+=("$upstream")
+    continue
+  fi
+  for pkg in "${pkgs[@]}"; do
+    cmp -s "$pkg/PKGBUILD" "$root/packages/$pkg/PKGBUILD" || cp "$pkg/PKGBUILD" "$root/packages/$pkg/PKGBUILD"
+  done
 done
+if (( ${#failed[@]} )); then
+  echo "Failed Upstreams: ${failed[*]}" >&2
+  exit 1
+fi

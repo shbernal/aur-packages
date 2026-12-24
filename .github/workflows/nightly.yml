@@ -23,9 +23,10 @@ jobs:
     steps:
       # Pushes and pull requests made with the default GITHUB_TOKEN don't trigger
       # CI, so branches and PRs go through UPDATES_TOKEN.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.UPDATES_TOKEN }}
+          fetch-depth: 0
 
       - name: Open an auto-merging pull request per new nightly build
         env:
@@ -42,20 +43,43 @@ jobs:
             ver=$(sed -n 's/^pkgver=//p' "$dir/PKGBUILD")
             branch=update/$pkg-$ver
             title="Update $pkg to $ver"
-            git checkout -q -B "$branch" "$base"
-            git commit -q -m "$title" -- "$dir/PKGBUILD"
-            git push -q origin "$branch"
-            url=$(gh pr create --head "$branch" --base main --title "$title" \
-              --body "Nightly build: https://github.com/kovidgoyal/kitty/releases/tag/nightly"$'\n\n'"AI disclosure: opened by the Nightly workflow, no AI involved")
-            gh pr merge "$url" --auto --squash
+            pr=$(gh pr list --state all --base main --head "$branch" \
+              --json state,url,autoMergeRequest,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository == false)][0] // {}')
+            case $(jq -r '.state // "NEW"' <<<"$pr") in
+              CLOSED|MERGED) echo "$branch: already closed"; continue ;;
+            esac
+
+            remote=$(git ls-remote origin "refs/heads/$branch")
+            if [[ -n $remote ]]; then
+              git fetch -q origin "refs/heads/$branch"
+              sha=$(git rev-parse FETCH_HEAD)
+              actual=$(git diff --no-prefix --full-index --binary "$base...$sha")
+              expected=$(git diff --no-prefix --full-index --binary "$base" -- "$dir/PKGBUILD")
+              [[ $actual == "$expected" ]] || { echo "::error::$branch differs from expected Bump"; exit 1; }
+            else
+              git checkout -q -B "$branch" "$base"
+              git commit -q -m "$title" -- "$dir/PKGBUILD"
+              sha=$(git rev-parse HEAD)
+              git push -q origin "$branch"
+            fi
+            url=$(jq -r '.url // empty' <<<"$pr")
+            if [[ -z $url ]]; then
+              url=$(gh pr create --head "$branch" --base main --title "$title" \
+                --body "Nightly build: https://github.com/kovidgoyal/kitty/releases/tag/nightly"$'\n\n'"AI disclosure: opened by the Nightly workflow, no AI involved")
+            fi
+            if jq -e '.autoMergeRequest == null' <<<"$pr" >/dev/null; then
+              gh pr merge "$url" --match-head-commit "$sha" --auto --squash
+            fi
             echo "$url"
 
-            gh pr list --state open --base main --json number,headRefName \
-              --jq '.[] | "\(.number) \(.headRefName)"' |
+            gh pr list --state open --base main --json number,headRefName,isCrossRepository \
+              --jq '.[] | select(.isCrossRepository == false) | "\(.number) \(.headRefName)"' |
               while read -r number head; do
                 if [[ $head == "update/$pkg-"[0-9]* && $head != "$branch" ]]; then
                   gh pr close "$number" --delete-branch --comment "Superseded by $url"
                 fi
               done
             git checkout -q --detach "$base"
+            git restore -- "$dir/PKGBUILD"
           done

@@ -23,33 +23,17 @@ jobs:
     outputs:
       matrix: ${{ steps.split.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - id: split
+          persist-credentials: false
+      - name: Compare with public AUR repos
+        id: split
         env:
           PACKAGE: ${{ inputs.package }}
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
-          if [[ -n $PACKAGE ]]; then
-            changed=("$PACKAGE")
-          else
-            mapfile -t changed < <(scripts/changed-packages "$BEFORE" HEAD)
-          fi
-          echo "Changed: ${changed[*]}"
-          nightly=() reviewed=()
-          for pkg in "${changed[@]}"; do
-            if [[ $pkg == *-nightly-bin ]]; then nightly+=("$pkg"); else reviewed+=("$pkg"); fi
-          done
-          # The reviewed run publishes every out-of-sync package, so a newer run
-          # replaces one still waiting for approval without losing anything.
-          if (( ${#reviewed[@]} )) && [[ -z $PACKAGE ]]; then
-            mapfile -t reviewed < <(scripts/changed-packages | grep -v -- '-nightly-bin$')
-          fi
-          matrix=$(jq -nc --arg r "${reviewed[*]}" --arg n "${nightly[*]}" '[
-            if $r != "" then {environment: "aur", packages: $r} else empty end,
-            if $n != "" then {environment: "aur-nightly", packages: $n} else empty end
-          ]')
+          matrix=$(scripts/publish-targets --preview)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "Matrix: $matrix"
 
@@ -63,10 +47,11 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     environment: ${{ matrix.environment }}
     concurrency:
-      group: publish-${{ matrix.environment }}
+      # A manual selection cannot supersede a full run awaiting review.
+      group: publish-${{ matrix.environment }}-${{ inputs.package || '*' }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -86,6 +71,5 @@ jobs:
         run: |
           git config --global user.name shbernal
           git config --global user.email shbernal.01@gmail.com
-          for pkg in $PACKAGES; do
-            scripts/publish-package "$pkg"
-          done
+          read -ra packages <<<"$PACKAGES"
+          scripts/publish-batch "${packages[@]}"

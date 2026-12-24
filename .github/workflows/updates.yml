@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -18,11 +19,13 @@ jobs:
     steps:
       # Pushes and pull requests made with the default GITHUB_TOKEN don't trigger
       # CI, so branches and PRs go through UPDATES_TOKEN.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.UPDATES_TOKEN }}
+          fetch-depth: 0
 
       - name: Bump packages to their latest upstream release
+        id: bump
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -30,9 +33,20 @@ jobs:
             -v "$PWD:/repo" -w /repo archlinux:base-devel scripts/bump-packages
 
       - name: Open a pull request per upstream release
+        if: "!cancelled() && steps.bump.outcome != 'skipped'"
+        id: open
         env:
+          UPDATE_PRS: ${{ runner.temp }}/update-prs
           GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
         run: |
           git config user.name shbernal
           git config user.email shbernal.01@gmail.com
+          : > "$UPDATE_PRS"
           scripts/open-update-prs
+
+      - name: Merge eligible Update PRs after their first CI run
+        if: "!cancelled() && github.ref == 'refs/heads/main' && steps.open.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: scripts/merge-update-prs "$RUNNER_TEMP/update-prs"

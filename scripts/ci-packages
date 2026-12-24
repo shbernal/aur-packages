@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Select the Check matrix, including representative builds for shared changes.
+set -euo pipefail
+base=${1:-}
+scope=${2:-changed}
+case $scope in
+  all) scripts/changed-packages ;;
+  vcs) scripts/changed-packages | sed -n '/-git$/p' ;;
+  changed)
+    {
+      scripts/changed-packages "$base" HEAD
+      if [[ -n $base && ! $base =~ ^0+$ ]]; then
+        shared=$(git diff --name-only "$base" HEAD -- 'scripts/check-*' scripts/ci-packages \
+          scripts/changed-packages .github/workflows/ci.yml .github/namcap-exclude .github/nvchecker-cmd .github/offline-builds)
+        if [[ -n $shared ]]; then
+          for pkg in opensky-git kitty-nightly-bin kenning mantisbt-cli-bin; do
+            if [[ -f packages/$pkg/PKGBUILD ]]; then echo "$pkg"; fi
+          done
+          if [[ -f .github/offline-builds ]]; then
+            sed '/^#/d; /^$/d' .github/offline-builds
+          fi
+        fi
+      fi
+    } | sort -u ;;
+  *) echo "Unknown Check scope: $scope" >&2; exit 1 ;;
+esac | jq -Rnc '[inputs]'

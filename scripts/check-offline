@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Run the build and its children without IPv4 or IPv6 sockets."""
+import errno
+import os
+import socket
+import sys
+
+import seccomp
+
+policy = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
+for family in (socket.AF_INET, socket.AF_INET6):
+    policy.add_rule(seccomp.ERRNO(errno.ENETUNREACH), "socket", seccomp.Arg(0, seccomp.EQ, family))
+policy.load()
+os.execvp(sys.argv[1], sys.argv[1:])

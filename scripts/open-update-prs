@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# Turn the PKGBUILD bumps left in the working tree by bump-packages into one
-# branch and pull request per upstream release. Packages built from the same
-# upstream repo (mantisbt-cli and mantisbt-cli-bin) share a pull request. A
-# release whose branch already exists on origin is skipped. Opening a pull
-# request closes the older update pull requests of the same packages.
+# Open one Update PR per Upstream release. Only recover a missing PR when
+# the existing branch has exactly the Bump we'd generate today.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 base=$(git rev-parse HEAD)
 declare -A groups=()
-
-for pkg in $(git diff --name-only -- 'packages/*/PKGBUILD' | cut -d/ -f2); do
+changed=$(git diff --name-only -- 'packages/*/PKGBUILD' | cut -d/ -f2 | LC_ALL=C sort)
+for pkg in $changed; do
   upstream=$(sed -n 's/^github = "\(.*\)"/\1/p' "packages/$pkg/.nvchecker.toml")
   [[ -n $upstream ]] || upstream=$pkg
   ver=$(sed -n 's/^pkgver=//p' "packages/$pkg/PKGBUILD")
@@ -22,21 +19,22 @@ if (( ${#groups[@]} == 0 )); then
   exit 0
 fi
 
-git stash -q
-
-for key in "${!groups[@]}"; do
+open_pr() {
   ver=${key#* }
-  mapfile -t pkgs < <(tr ' ' '\n' <<<"${groups[$key]}" | sed '/^$/d' | sort)
+  read -ra pkgs <<<"${groups[$key]}"
   branch=update/${pkgs[0]}-$ver
-
-  if git ls-remote --exit-code -q origin "refs/heads/$branch" >/dev/null; then
-    echo "$branch: already open"
-    continue
+  git check-ref-format --branch "$branch" >/dev/null
+  previous=$(gh pr list --state all --head "$branch" --base main --json isCrossRepository,state \
+    --jq '.[] | select(.isCrossRepository == false) | .state')
+  if [[ -n $previous ]]; then
+    echo "$branch: $previous"
+    return
   fi
 
-  git checkout -q -B "$branch" "$base"
+  # Construct an independent commit without checking out or stashing any Bump.
+  git read-tree "$base"
   files=("${pkgs[@]/#/packages/}")
-  git checkout -q 'stash@{0}' -- "${files[@]/%//PKGBUILD}"
+  git add -- "${files[@]/%//PKGBUILD}"
   title="Update ${pkgs[*]} to $ver"
   upstream=${key% *}
   if [[ $upstream == */* ]]; then
@@ -44,20 +42,45 @@ for key in "${!groups[@]}"; do
   else
     release="Upstream: $(sed -n "s/^url=['\"]\?\([^'\"]*\).*/\1/p" "packages/$upstream/PKGBUILD")"
   fi
-  git commit -q -m "$title"
-  git push -q origin "$branch"
+
+  remote=$(git ls-remote origin "refs/heads/$branch")
+  if [[ -n $remote ]]; then
+    git fetch -q origin "refs/heads/$branch"
+    sha=$(git rev-parse FETCH_HEAD)
+    actual=$(git diff --no-prefix --full-index --binary "$base...$sha")
+    expected=$(git diff --no-prefix --full-index --binary --cached "$base")
+    [[ $actual == "$expected" ]] || { echo "::error::$branch differs from expected Bump"; exit 1; }
+  else
+    tree=$(git write-tree)
+    sha=$(git commit-tree "$tree" -p "$base" -m "$title")
+    git push -q origin "$sha:refs/heads/$branch"
+  fi
   url=$(gh pr create --head "$branch" --base main --title "$title" \
     --body "$release"$'\n\n'"AI disclosure: opened by the Updates workflow, no AI involved")
   echo "$url"
+  if [[ -n ${UPDATE_PRS:-} ]]; then printf '%s %s\n' "$url" "$sha" >> "$UPDATE_PRS"; fi
 
-  gh pr list --state open --base main --json number,headRefName \
-    --jq '.[] | "\(.number) \(.headRefName)"' |
+  gh pr list --state open --base main --json number,headRefName,isCrossRepository \
+    --jq '.[] | select(.isCrossRepository == false) | "\(.number) \(.headRefName)"' |
     while read -r number head; do
       if [[ $head == "update/${pkgs[0]}-"[0-9]* && $head != "$branch" ]]; then
         gh pr close "$number" --delete-branch --comment "Superseded by $url"
       fi
     done
-done
+}
 
-git checkout -q --detach "$base"
-git stash drop -q
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE=$tmp/index
+failed=()
+for key in "${!groups[@]}"; do
+  set +e
+  (set -e; open_pr)
+  status=$?
+  set -e
+  if (( status )); then failed+=("$key"); fi
+done
+if (( ${#failed[@]} )); then
+  printf '::error::Failed to open Update PR for %s\n' "${failed[@]}"
+  exit 1
+fi

@@ -41,8 +41,9 @@ flowchart LR
 - Each directory under `packages/` is one AUR package, with its full AUR history.
 - `.SRCINFO` is not tracked here. It is generated on publish, so it always matches the PKGBUILD.
 - Every pull request builds the changed packages in `archlinux:base-devel` and runs namcap on the PKGBUILD and the built package.
-- A daily job checks upstream releases and opens one pull request per release, with the version and checksums already bumped.
-- Merging to `main` pushes each changed package to its AUR repo, after a manual approval of the `aur` deployment.
+- CI also checks VCS packages every Sunday and all Packages on the first of each month. Scheduled failures open or update one issue per Package. A successful scheduled Check closes it.
+- Updates checks daily for Upstream releases and opens one Update PR per release. Only newly opened PRs for [allowlisted Packages](.github/auto-merge) qualify for automatic merging. The Bump must change only the numeric version, release number and checksums, pass CI on its first attempt and have no outstanding review requests or unresolved threads. After 15 minutes, pending PRs stay open for manual review.
+- Publish compares the reviewed Packages with their AUR repos and lists pending changes in the workflow summary. Publication requires approval through the `aur` environment. Inconclusive comparisons are retried over SSH after approval.
 - Nightly packages (`-nightly-bin`) follow an upstream build that changes every day. A daily job opens their pull request with auto-merge on, and they publish through the `aur-nightly` deployment, which needs no approval.
 
 [ci]: https://github.com/shbernal/aur-packages/actions/workflows/ci.yml

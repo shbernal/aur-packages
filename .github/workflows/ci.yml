@@ -4,35 +4,63 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '21 2 * * 0'
+    - cron: '13 9 1 * *'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Packages to Check
+        type: choice
+        options: [all, vcs]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   commit-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: commit-check/commit-check-action@v2
+      - uses: commit-check/commit-check-action@8146fbed48ff5bc6ee925cfd1983469913e69018 # v2.28.1
         with:
           message: true
           branch: false
+
+  tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check workflows and scripts
+        shell: bash
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
+          grep -IlE '^#!.*bash$' scripts/* tests/*.sh | xargs shellcheck
+          scripts/check-conventions
+      - name: Regression tests
+        run: |
+          for test in tests/*.sh; do
+            echo "::group::$test"
+            bash "$test"
+            echo "::endgroup::"
+          done
 
   changed:
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.list.outputs.packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # A pull request checks out its merge commit, whose first parent is the current
@@ -41,8 +69,9 @@ jobs:
       - id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
+          SCOPE: ${{ inputs.scope || (github.event.schedule == '21 2 * * 0' && 'vcs') || 'changed' }}
         run: |
-          packages=$(scripts/changed-packages "$BASE" HEAD | jq -Rnc '[inputs]')
+          packages=$(scripts/ci-packages "$BASE" "$SCOPE")
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "Packages: $packages"
 
@@ -52,44 +81,76 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         package: ${{ fromJSON(needs.changed.outputs.packages) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: week
+        run: echo "bucket=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       # Built packages of AUR-only dependencies, which check-package reuses while
       # their AUR commit is unchanged. Saved under a new key only when the set changed.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/aur-cache
-          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
-          restore-keys: aur-deps-${{ matrix.package }}-
+          key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
+          restore-keys: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-
       - env:
           PACKAGE: ${{ matrix.package }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/aur-cache"
-          ls "$RUNNER_TEMP/aur-cache" > "$RUNNER_TEMP/aur-cache-before"
-          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/aur-cache:/aur-cache" -w /repo \
+          find "$RUNNER_TEMP/aur-cache" -type f -printf '%P %T@\n' | sort > "$RUNNER_TEMP/aur-cache-before"
+          docker run --rm -e BASE -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/aur-cache:/aur-cache" -w /repo \
             archlinux:base-devel scripts/check-package "$PACKAGE"
       - id: aur-cache
-        if: always()
         run: |
-          if ! ls "$RUNNER_TEMP/aur-cache" | cmp -s - "$RUNNER_TEMP/aur-cache-before"; then
+          find "$RUNNER_TEMP/aur-cache" -type f -printf '%P %T@\n' | sort > "$RUNNER_TEMP/aur-cache-after"
+          if ! cmp -s "$RUNNER_TEMP/aur-cache-after" "$RUNNER_TEMP/aur-cache-before"; then
             echo changed=true >> "$GITHUB_OUTPUT"
           fi
-      - if: always() && steps.aur-cache.outputs.changed == 'true'
-        uses: actions/cache/save@v6
+      - if: steps.aur-cache.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/aur-cache
-          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
+          key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
+
+  scheduled-issues:
+    needs: [changed, build]
+    if: >-
+      !cancelled() && github.event_name == 'schedule' &&
+      needs.changed.result == 'success' && needs.changed.outputs.packages != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ needs.changed.outputs.packages }}
 
   # The single required status check: matrix job names change with the packages.
   ci-ok:
     if: always()
-    needs: [commit-check, changed, build]
+    needs: [commit-check, tooling, changed, build]
     runs-on: ubuntu-latest
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          ! jq -e 'any(. == "failure" or . == "cancelled")' <<<"$RESULTS"
+          jq -e 'all(. == "success" or . == "skipped")' <<<"$RESULTS"
+          [[ "${{ needs.changed.result }}" == success && "${{ needs.tooling.result }}" == success ]]
+          [[ "${{ needs.build.result }}" == success || '${{ needs.changed.outputs.packages == '[]' }}' == true ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::PR reruns are diagnostic only. A fresh commit must pass CI on its first attempt."
+            exit 1
+          fi
