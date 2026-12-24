@@ -27,6 +27,8 @@ if scripts/ci-packages missing-revision >/dev/null 2>&1; then exit 1; fi
 git rm -qr packages/example
 git commit -qm deletion
 [[ $(scripts/ci-packages HEAD^) == '[]' ]]
+mkdir .github
+printf '%s\n' '# Verify offline' wlpipes > .github/offline-builds
 touch scripts/check-package
 git add .
 git commit -qm tooling

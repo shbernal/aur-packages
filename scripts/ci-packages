@@ -11,11 +11,14 @@ case $scope in
       scripts/changed-packages "$base" HEAD
       if [[ -n $base && ! $base =~ ^0+$ ]]; then
         shared=$(git diff --name-only "$base" HEAD -- 'scripts/check-*' scripts/ci-packages \
-          scripts/changed-packages .github/workflows/ci.yml .github/namcap-exclude .github/nvchecker-cmd .github/offline*)
+          scripts/changed-packages .github/workflows/ci.yml .github/namcap-exclude .github/nvchecker-cmd .github/offline-builds)
         if [[ -n $shared ]]; then
-          for pkg in wlpipes opensky-git kitty-nightly-bin kenning mantisbt-cli-bin; do
+          for pkg in opensky-git kitty-nightly-bin kenning mantisbt-cli-bin; do
             if [[ -f packages/$pkg/PKGBUILD ]]; then echo "$pkg"; fi
           done
+          if [[ -f .github/offline-builds ]]; then
+            sed '/^#/d; /^$/d' .github/offline-builds
+          fi
         fi
       fi
     } | sort -u ;;
