@@ -150,3 +150,7 @@ jobs:
           jq -e 'all(. == "success" or . == "skipped")' <<<"$RESULTS"
           [[ "${{ needs.changed.result }}" == success && "${{ needs.tooling.result }}" == success ]]
           [[ "${{ needs.build.result }}" == success || '${{ needs.changed.outputs.packages == '[]' }}' == true ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::PR reruns are diagnostic only. A fresh commit must pass CI on its first attempt."
+            exit 1
+          fi
