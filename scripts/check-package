@@ -10,7 +10,13 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 src=$root/packages/$pkg
 [[ -f $src/PKGBUILD ]] || { echo "no PKGBUILD in $src" >&2; exit 1; }
 
-pacman -Syu --noconfirm --needed git jq namcap >/dev/null
+tools=(git jq namcap)
+offline=false
+if grep -qxF -- "$pkg" "$root/.github/offline-builds"; then
+  offline=true
+  tools+=(python-libseccomp)
+fi
+pacman -Syu --noconfirm --needed "${tools[@]}" >/dev/null
 
 id builder &>/dev/null || useradd -m builder
 echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
@@ -183,7 +189,12 @@ if (( ${#aur[@]} )); then
 fi
 
 echo "::group::makepkg"
-as_builder makepkg --syncdeps --noconfirm --cleanbuild
+if $offline; then
+  as_builder makepkg --syncdeps --noconfirm --cleanbuild --nobuild
+  as_builder "$root/scripts/check-offline" makepkg --noextract --noconfirm
+else
+  as_builder makepkg --syncdeps --noconfirm --cleanbuild
+fi
 echo "::endgroup::"
 
 # Debug packages are skipped: their build-id symlinks point into the main

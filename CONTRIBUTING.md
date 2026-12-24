@@ -15,7 +15,7 @@ Before you open the pull request:
    - Any files the PKGBUILD installs (`.desktop`, `.install`, patches).
    - For signed sources, each key in `validpgpkeys` as `keys/pgp/<fingerprint>.asc` (`gpg --export --armor <fingerprint>`). CI imports these to verify the signatures.
 
-   Don't add `.SRCINFO`. Publishing generates it.
+   Don't add `.SRCINFO`. Publishing generates it. Run `scripts/check-conventions` from the repository root to verify the tracked files and nvchecker configuration.
 3. Start the PKGBUILD with this header, your name going on the `Contributor` line:
 
    ```bash
@@ -24,7 +24,7 @@ Before you open the pull request:
    # Issues and fixes: https://github.com/shbernal/aur-packages
    ```
 
-4. Use real checksums (`SKIP` only for VCS sources and nightly packages) and an SPDX identifier in `license`. Name packages that ship upstream binaries `-bin` and packages that build the latest commit `-git`, with `provides` and `conflicts` on the plain name.
+4. Use real checksums (`SKIP` only for VCS sources, detached signatures and signed nightly downloads) and an SPDX identifier in `license`. Name packages that ship upstream binaries `-bin` and packages that build the latest commit `-git`, with `provides` and `conflicts` on the plain name.
 5. Pin every source to a release or commit. A URL that follows a branch (`raw/main/...`) or the latest release changes under its checksum.
 
    The exception is a nightly package, `<name>-nightly-bin`, which ships an upstream build that gets rebuilt in place under a fixed URL. Its sources use `SKIP` and must be signed, with the keys in `validpgpkeys`. The local source names carry `pkgver`, so a cached download from an older build isn't reused. It also needs an executable `scripts/bump-<pkgname>` that sets `pkgver` to the latest build and does nothing when the package is already on it. The Nightly workflow runs that script every day, auto-merges the pull request once CI passes and publishes it without approval.
@@ -36,11 +36,13 @@ Before you open the pull request:
 
    namcap errors fail CI, and so does a package built from source whose binaries lack FULL RELRO or PIE, a sign the build ignores makepkg's `CFLAGS`/`LDFLAGS`. If an error is expected for your package (an Electron app under `/opt`, say), add a line to [`.github/namcap-exclude`](.github/namcap-exclude) with a comment saying why.
 
+   To verify offline builds, add the Package name to [`.github/offline-builds`](.github/offline-builds). The Check installs dependencies, downloads and verifies sources, and runs `prepare()` with network access. It then runs `build()`, `check()` and `package()` with IPv4 and IPv6 sockets disabled. Fetch any extra build dependencies in `prepare()` and keep them available under `$srcdir`.
+
 In the pull request, link the upstream project and fill in the AI disclosure line. Keep commit messages free of AI attribution such as `Co-Authored-By` trailers; the disclosure belongs in the description.
 
 ## Changing an existing package
 
-Same flow. For a packaging fix that leaves `pkgver` alone, increment `pkgrel`. Version bumps for versioned packages come from the Updates workflow, so you don't need to send those.
+Same flow. For a packaging fix that leaves `pkgver` alone, increment `pkgrel`. CI compares files intended for Publish against the base branch. Changes confined to `.nvchecker.toml` need no Bump. When `pkgver` changes, reset `pkgrel` to 1. Version bumps for versioned packages come from the Updates workflow, so you don't need to send those.
 
 ## Reporting a problem
 
