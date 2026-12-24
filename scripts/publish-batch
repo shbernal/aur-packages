@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Attempt every approved Package before reporting failures.
+set -euo pipefail
+
+git fetch -q origin main
+failed=()
+for pkg in "$@"; do
+  if ! git diff --quiet HEAD FETCH_HEAD -- "packages/$pkg" ":!packages/$pkg/.nvchecker.toml"; then
+    echo "::error::$pkg has changed on main since this run started"
+  elif scripts/publish-package "$pkg"; then
+    continue
+  else
+    echo "::error::Failed to publish $pkg"
+  fi
+  failed+=("$pkg")
+done
+if (( ${#failed[@]} )); then
+  echo "Failed to publish: ${failed[*]}" >> "$GITHUB_STEP_SUMMARY"
+  exit 1
+fi

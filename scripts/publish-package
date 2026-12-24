@@ -17,7 +17,7 @@ dir=packages/$pkg
 
 aur=$(mktemp -d)
 trap 'rm -rf "$aur"' EXIT
-git clone -q "ssh://aur@aur.archlinux.org/$pkg.git" "$aur" 2>/dev/null
+git clone -q "ssh://aur@aur.archlinux.org/$pkg.git" "$aur"
 git -C "$aur" checkout -q -B master
 
 git -C "$aur" rm -rq --ignore-unmatch .

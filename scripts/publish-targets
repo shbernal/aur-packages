@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Print the Publish matrix for a push, a manual selection or a full run.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if [[ -n ${PACKAGE:-} ]]; then
+  [[ $PACKAGE != *$'\n'* ]] || { echo "Select one Package" >&2; exit 1; }
+  changed=$PACKAGE
+else
+  changed=$(scripts/changed-packages "${BEFORE:-}" HEAD publish)
+fi
+
+nightly=() reviewed=()
+while IFS= read -r pkg; do
+  [[ -n $pkg ]] || continue
+  if [[ $pkg == *-nightly-bin ]]; then nightly+=("$pkg"); else reviewed+=("$pkg"); fi
+done <<<"$changed"
+
+# Reviewed runs can supersede each other, so reconcile every reviewed Package.
+if (( ${#reviewed[@]} )) && [[ -z ${PACKAGE:-} ]]; then
+  all=$(scripts/changed-packages)
+  reviewed=()
+  while IFS= read -r pkg; do
+    if [[ -n $pkg && $pkg != *-nightly-bin ]]; then reviewed+=("$pkg"); fi
+  done <<<"$all"
+fi
+
+for pkg in "${reviewed[@]}" "${nightly[@]}"; do
+  if [[ ! $pkg =~ ^[a-z0-9_+][a-z0-9_+.-]*$ || ! -f packages/$pkg/PKGBUILD ]]; then
+    echo "Invalid Publish target: $pkg" >&2
+    exit 1
+  fi
+done
+
+jq -nc --arg r "${reviewed[*]}" --arg n "${nightly[*]}" '[
+  if $r != "" then {environment: "aur", packages: $r} else empty end,
+  if $n != "" then {environment: "aur-nightly", packages: $n} else empty end
+]'
