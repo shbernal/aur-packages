@@ -75,31 +75,37 @@ jobs:
         package: ${{ fromJSON(needs.changed.outputs.packages) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: week
+        run: echo "bucket=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       # Built packages of AUR-only dependencies, which check-package reuses while
       # their AUR commit is unchanged. Saved under a new key only when the set changed.
       - uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/aur-cache
-          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
-          restore-keys: aur-deps-${{ matrix.package }}-
+          key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
+          restore-keys: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-
       - env:
           PACKAGE: ${{ matrix.package }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/aur-cache"
-          ls "$RUNNER_TEMP/aur-cache" > "$RUNNER_TEMP/aur-cache-before"
-          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/aur-cache:/aur-cache" -w /repo \
+          find "$RUNNER_TEMP/aur-cache" -type f -printf '%P %T@\n' | sort > "$RUNNER_TEMP/aur-cache-before"
+          docker run --rm -e BASE -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/aur-cache:/aur-cache" -w /repo \
             archlinux:base-devel scripts/check-package "$PACKAGE"
       - id: aur-cache
-        if: always()
         run: |
-          if ! ls "$RUNNER_TEMP/aur-cache" | cmp -s - "$RUNNER_TEMP/aur-cache-before"; then
+          find "$RUNNER_TEMP/aur-cache" -type f -printf '%P %T@\n' | sort > "$RUNNER_TEMP/aur-cache-after"
+          if ! cmp -s "$RUNNER_TEMP/aur-cache-after" "$RUNNER_TEMP/aur-cache-before"; then
             echo changed=true >> "$GITHUB_OUTPUT"
           fi
-      - if: always() && steps.aur-cache.outputs.changed == 'true'
+      - if: steps.aur-cache.outputs.changed == 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/aur-cache
-          key: aur-deps-${{ matrix.package }}-${{ github.run_id }}
+          key: aur-deps-${{ matrix.package }}-${{ steps.week.outputs.bucket }}-${{ github.run_id }}
 
   # The single required status check: matrix job names change with the packages.
   ci-ok:
