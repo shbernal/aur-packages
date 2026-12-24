@@ -26,12 +26,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - id: split
+          persist-credentials: false
+      - name: Compare with public AUR repos
+        id: split
         env:
           PACKAGE: ${{ inputs.package }}
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
-          matrix=$(scripts/publish-targets)
+          matrix=$(scripts/publish-targets --preview)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "Matrix: $matrix"
 

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Sync one package dir to its AUR repo: the AUR tree becomes the dir's tracked
+# Reconcile one Package to its AUR repo: the AUR tree becomes the dir's tracked
 # files (minus .nvchecker.toml, which only this repo's tooling reads) plus a
 # generated .SRCINFO, committed with the subject and author of the
 # last commit in this repo touching the dir. No-op when the AUR is already in sync.
-#   publish-package [--dry-run] <pkg>
+#   publish-package [--dry-run|--preview] <pkg>
 set -euo pipefail
 
-dry_run=false
-if [[ ${1:-} == --dry-run ]]; then dry_run=true; shift; fi
-pkg=${1:?usage: publish-package [--dry-run] <pkg>}
+mode=publish
+if [[ ${1:-} == --dry-run || ${1:-} == --preview ]]; then mode=${1#--}; shift; fi
+pkg=${1:?usage: publish-package [--dry-run|--preview] <pkg>}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -17,7 +17,22 @@ dir=packages/$pkg
 
 aur=$(mktemp -d)
 trap 'rm -rf "$aur"' EXIT
-git clone -q "ssh://aur@aur.archlinux.org/$pkg.git" "$aur"
+version() {
+  awk '$1 == "epoch" {epoch=$3 ":"} $1 == "pkgver" {v=$3} $1 == "pkgrel" {r=$3}
+       END {print v != "" ? epoch v "-" r : "unknown"}' "$1"
+}
+
+if [[ $mode == preview ]]; then
+  if ! git clone -q --depth=1 "https://aur.archlinux.org/$pkg.git" "$aur"; then
+    proposed=$(scripts/srcinfo "$pkg" | version -)
+    printf '—\t%s\tRecheck over SSH\n' "$proposed"
+    exit 0
+  fi
+  old=—
+  if [[ -f $aur/.SRCINFO ]]; then old=$(version "$aur/.SRCINFO"); fi
+else
+  git clone -q "ssh://aur@aur.archlinux.org/$pkg.git" "$aur"
+fi
 git -C "$aur" checkout -q -B master
 
 git -C "$aur" rm -rq --ignore-unmatch .
@@ -29,12 +44,25 @@ done
 scripts/srcinfo "$pkg" > "$aur/.SRCINFO"
 git -C "$aur" add -A
 
-if git -C "$aur" diff --cached --quiet; then
+diff=0
+git -C "$aur" diff --cached --quiet || diff=$?
+if (( diff > 1 )); then exit "$diff"; fi
+
+if [[ $mode == preview ]]; then
+  result=Changed
+  if [[ $old == — ]]; then result=New; fi
+  if (( ! diff )); then result='In sync'; fi
+  proposed=$(version "$aur/.SRCINFO")
+  printf '%s\t%s\t%s\n' "$old" "$proposed" "$result"
+  exit 0
+fi
+
+if (( ! diff )); then
   echo "$pkg: AUR already in sync"
   exit 0
 fi
 
-if $dry_run; then
+if [[ $mode == dry-run ]]; then
   echo "$pkg: would publish"
   git -C "$aur" diff --cached --stat
   git -C "$aur" diff --cached
