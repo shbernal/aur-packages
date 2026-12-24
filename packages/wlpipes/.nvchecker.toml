@@ -1,0 +1,5 @@
+[wlpipes]
+source = "github"
+github = "dragonruler1000/wlpipes"
+use_latest_release = true
+prefix = "v"
