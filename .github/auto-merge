@@ -1,0 +1,5 @@
+# Versioned packages eligible for automatic merging of simple Update PRs.
+# Every Package in a grouped Bump must be listed.
+mantisbt-cli
+mantisbt-cli-bin
+models

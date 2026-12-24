@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -33,9 +34,19 @@ jobs:
 
       - name: Open a pull request per upstream release
         if: "!cancelled() && steps.bump.outcome != 'skipped'"
+        id: open
         env:
+          UPDATE_PRS: ${{ runner.temp }}/update-prs
           GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
         run: |
           git config user.name shbernal
           git config user.email shbernal.01@gmail.com
+          : > "$UPDATE_PRS"
           scripts/open-update-prs
+
+      - name: Merge eligible Update PRs after their first CI run
+        if: "!cancelled() && github.ref == 'refs/heads/main' && steps.open.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_TOKEN }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: scripts/merge-update-prs "$RUNNER_TEMP/update-prs"

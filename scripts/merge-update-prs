@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Merge only newly generated, allowlisted Bumps that passed CI on the first attempt."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def run(*args, **kwargs):
+    return subprocess.check_output(args, timeout=60, **kwargs).decode()
+
+
+allowed = set(re.findall(r"^[a-z0-9@._+-]+$", Path(".github/auto-merge").read_text(), re.MULTILINE))
+
+
+def simple_bump(sha):
+    # A recovered branch based on a different commit needs manual review.
+    if run("git", "show", "-s", "--format=%P", sha) != run("git", "rev-parse", "HEAD"):
+        return False
+    paths = run("git", "diff", "--name-only", "HEAD", sha).splitlines()
+    versions = set()
+    for path in paths:
+        match = re.fullmatch(r"packages/([^/]+)/PKGBUILD", path)
+        if not match or match[1] not in allowed:
+            return False
+        if not run("git", "ls-tree", sha, path).startswith("100644 blob "):
+            return False
+        old, new = (run("git", "show", f"{ref}:{path}") for ref in ("HEAD", sha))
+        before = re.findall(r"^pkgver=([0-9]+(?:\.[0-9]+)*)$", old, re.MULTILINE)
+        after = re.findall(r"^pkgver=([0-9]+(?:\.[0-9]+)*)$", new, re.MULTILINE)
+        if (
+            len(before) != 1
+            or len(after) != 1
+            or tuple(map(int, after[0].split("."))) <= tuple(map(int, before[0].split(".")))
+        ):
+            return False
+        versions.add(after[0])
+        expected = re.sub(r"^pkgver=.*$", f"pkgver={after[0]}", old, flags=re.MULTILINE)
+        expected = re.sub(r"^pkgrel=[0-9]+$", "pkgrel=1", expected, flags=re.MULTILINE)
+
+        def sums_and_text(text):
+            return re.split(r"^(sha256sums(?:_\w+)?=\(')[0-9a-f]{64}'\)$", text, flags=re.MULTILINE)
+
+        if expected == new or sums_and_text(expected) != sums_and_text(new):
+            return False
+    return len(versions) == 1
+
+
+def ready(number, sha):
+    query = """query($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner, name:$repo) { pullRequest(number:$number) {
+        state isDraft headRefOid baseRefName mergeStateStatus reviewDecision
+        reviewRequests(first:1) { totalCount }
+        latestReviews(first:100) { pageInfo { hasNextPage } nodes { state } }
+        reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
+      } }
+    }"""
+    data = json.loads(
+        run(
+            "gh",
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "repo={repo}",
+            "-F",
+            f"number={number}",
+            "-f",
+            f"query={query}",
+        )
+    )
+    pr = data["data"]["repository"]["pullRequest"]
+    return (
+        pr["state"] == "OPEN"
+        and not pr["isDraft"]
+        and pr["headRefOid"] == sha
+        and pr["baseRefName"] == "main"
+        and pr["mergeStateStatus"] == "CLEAN"
+        and pr["reviewDecision"] in (None, "APPROVED")
+        and pr["reviewRequests"]["totalCount"] == 0
+        and not pr["latestReviews"]["pageInfo"]["hasNextPage"]
+        and all(
+            r["state"] in ("APPROVED", "COMMENTED", "DISMISSED") for r in pr["latestReviews"]["nodes"]
+        )
+        and not pr["reviewThreads"]["pageInfo"]["hasNextPage"]
+        and all(t["isResolved"] for t in pr["reviewThreads"]["nodes"])
+    )
+
+
+pending = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    url, sha = line.split()
+    prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/pull/"
+    if (
+        url.startswith(prefix)
+        and url[len(prefix) :].isdigit()
+        and re.fullmatch("[0-9a-f]{40}", sha)
+        and simple_bump(sha)
+    ):
+        pending[sha] = url
+    else:
+        print(f"{url} requires manual review")
+
+deadline = time.monotonic() + 15 * 60
+while pending and time.monotonic() < deadline:
+    for sha, url in pending.copy().items():
+        runs = json.loads(
+            run(
+                "gh",
+                "run",
+                "list",
+                "-w",
+                "ci.yml",
+                "--event",
+                "pull_request",
+                "--commit",
+                sha,
+                "--json",
+                "attempt,status,conclusion",
+                env=dict(os.environ, GH_TOKEN=os.environ["ACTIONS_READ_TOKEN"]),
+            )
+        )
+        if not runs or (len(runs) == 1 and runs[0]["status"] != "completed"):
+            continue
+        del pending[sha]
+        if runs == [{"attempt": 1, "status": "completed", "conclusion": "success"}] and ready(
+            url.rsplit("/", 1)[1], sha
+        ):
+            run("gh", "pr", "merge", url, "--squash", "--match-head-commit", sha)
+            print(f"Merged {url}")
+        else:
+            print(f"{url} requires manual review")
+    if pending:
+        time.sleep(20)
+for url in pending.values():
+    print(f"CI still pending for {url}, leaving for manual review")

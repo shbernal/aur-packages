@@ -58,6 +58,7 @@ open_pr() {
   url=$(gh pr create --head "$branch" --base main --title "$title" \
     --body "$release"$'\n\n'"AI disclosure: opened by the Updates workflow, no AI involved")
   echo "$url"
+  if [[ -n ${UPDATE_PRS:-} ]]; then printf '%s %s\n' "$url" "$sha" >> "$UPDATE_PRS"; fi
 
   gh pr list --state open --base main --json number,headRefName,isCrossRepository \
     --jq '.[] | select(.isCrossRepository == false) | "\(.number) \(.headRefName)"' |
